@@ -81,6 +81,27 @@ generated_checks = generator.generate_dq_rules_ai_assisted(
     summary_stats=summary_stats
 )
 
+
+def _sanitize_check(rule):
+    """Fix common AI-generation artifacts in generated checks.
+
+    The generator can emit ``is_in_list`` allowed values wrapped in literal
+    quotes (e.g. ``"'positivo'"`` instead of ``"positivo"``), which then never
+    match real column data. Strip a single matching pair of surrounding quotes.
+    """
+    check = rule.get("check", {}) if isinstance(rule, dict) else {}
+    if check.get("function") == "is_in_list":
+        allowed = check.get("arguments", {}).get("allowed")
+        if isinstance(allowed, list):
+            check["arguments"]["allowed"] = [
+                v[1:-1] if isinstance(v, str) and len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"') else v
+                for v in allowed
+            ]
+    return rule
+
+
+generated_checks = [_sanitize_check(r) for r in generated_checks]
+
 # COMMAND ----------
 
 # Prepare minimal output for App UI

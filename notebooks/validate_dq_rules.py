@@ -36,6 +36,30 @@ if not rules:
         "error": "No rules provided"
     }))
 
+
+def _normalize_rule(rule):
+    """Sanitize generated rule arguments before applying them.
+
+    The AI generator can emit ``is_in_list`` allowed values wrapped in literal
+    quotes (e.g. ``"'positivo'"`` instead of ``"positivo"``), which never match
+    real data. Strip a single matching pair of surrounding quotes.
+    """
+    check = rule.get("check", {})
+    if check.get("function") == "is_in_list":
+        allowed = check.get("arguments", {}).get("allowed")
+        if isinstance(allowed, list):
+            cleaned = []
+            for v in allowed:
+                if isinstance(v, str) and len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    cleaned.append(v[1:-1])
+                else:
+                    cleaned.append(v)
+            check["arguments"]["allowed"] = cleaned
+    return rule
+
+
+rules = [_normalize_rule(r) for r in rules]
+
 print(f"Validating {len(rules)} rules against table: {table_name}")
 
 # COMMAND ----------
@@ -74,71 +98,46 @@ except Exception as e:
 
 # COMMAND ----------
 
-# Analyze rule-by-rule results
-# Apply checks to get the annotated DataFrame with _error and _warning columns
-checked_df = dq_engine.apply_checks_by_metadata(df, rules)
+# Analyze rule-by-rule results.
+# Evaluate each rule INDIVIDUALLY so violation counts are attributed exactly to
+# the rule that produced them. This avoids depending on the internal structure
+# or naming of DQX's _errors/_warnings entries (which do not equal the function
+# name), which previously forced a fallback that blamed every rule for the total
+# invalid-row count.
+from pyspark.sql.functions import col, size
 
-# Debug: show schema of checked_df to understand _error/_warning structure
-print("Checked DataFrame columns:", checked_df.columns)
-
-# Collect rule-level statistics
 rule_results = []
 
-for idx, rule in enumerate(rules):
+for rule in rules:
     check_info = rule.get("check", {})
     func_name = check_info.get("function", "unknown")
     args = check_info.get("arguments", {})
     criticality = rule.get("criticality", "error")
-    rule_name = rule.get("name", func_name)  # Use explicit name if provided
+    rule_name = rule.get("name", func_name)
 
     # Get column name from various possible field names
     column = args.get("column") or args.get("col_name") or \
              (args.get("columns", [None])[0] if args.get("columns") else None) or \
              (args.get("col_names", [None])[0] if args.get("col_names") else None) or "-"
 
-    # Count violations for this specific rule by checking _error/_warning columns
+    is_warn = criticality.lower() != "error"
     violation_count = 0
     status = "pass"
 
     try:
-        # DQX uses plural column names: _errors and _warnings
-        target_col = "_errors" if criticality.lower() == "error" else "_warnings"
-
-        if target_col in checked_df.columns:
-            # DQX stores violations as array of structs - check if array is not empty
-            # and contains our rule (by function name or rule name)
-            from pyspark.sql.functions import col, size, expr
-
-            # First try: count rows where the target column array is not empty
-            # This gives us violations for ALL rules in this criticality level
-            violations_df = checked_df.filter(size(col(target_col)) > 0)
-
-            # Try to filter by specific rule name
-            try:
-                # Check both the function name and the explicit rule name
-                rule_filter = f"exists({target_col}, x -> x.name = '{rule_name}' OR x.name = '{func_name}')"
-                specific_violations_df = checked_df.filter(rule_filter)
-                violation_count = specific_violations_df.count()
-            except Exception as filter_err:
-                # Fallback: if only one rule, use the total invalid count
-                print(f"Could not filter by rule name, using total: {filter_err}")
-                if len(rules) == 1:
-                    violation_count = invalid_count
-                else:
-                    violation_count = violations_df.count()
-
-            print(f"Rule '{rule_name}' ({func_name}) on '{column}': {violation_count} violations")
-
-        if violation_count > 0:
-            status = "fail" if criticality.lower() == "error" else "warn"
-
+        # Apply just this one rule; only its criticality column will be populated.
+        single_checked = dq_engine.apply_checks_by_metadata(df, [rule])
+        target_col = "_warnings" if is_warn else "_errors"
+        if target_col in single_checked.columns:
+            # size() works for both array<struct> and map<> representations.
+            violation_count = single_checked.filter(size(col(target_col)) > 0).count()
+        status = ("warn" if is_warn else "fail") if violation_count > 0 else "pass"
     except Exception as e:
-        # If we can't count individual violations, use overall invalid count for single rule
-        print(f"Warning: Could not count violations for {func_name}: {e}")
-        if len(rules) == 1:
-            violation_count = invalid_count
-            if violation_count > 0:
-                status = "fail" if criticality.lower() == "error" else "warn"
+        # Could not evaluate this rule - surface it rather than silently passing.
+        print(f"Warning: could not evaluate rule '{rule_name}' ({func_name}): {e}")
+        status = "fail"
+
+    print(f"Rule '{rule_name}' ({func_name}) on '{column}': {violation_count} violations -> {status}")
 
     rule_results.append({
         "rule_name": func_name,
@@ -152,17 +151,6 @@ for idx, rule in enumerate(rules):
 # COMMAND ----------
 
 # Calculate summary statistics
-per_rule_attribution = any(r["violation_count"] > 0 for r in rule_results)
-
-if invalid_count > 0 and not per_rule_attribution:
-    print(f"Warning: Could not attribute {invalid_count} violations to specific rules, distributing to all rules")
-    for rule_result in rule_results:
-        rule_result["violation_count"] = invalid_count
-        if rule_result["criticality"].lower() == "error":
-            rule_result["status"] = "fail"
-        else:
-            rule_result["status"] = "warn"
-
 passed = sum(1 for r in rule_results if r["status"] == "pass")
 failed = sum(1 for r in rule_results if r["status"] == "fail")
 warnings = sum(1 for r in rule_results if r["status"] == "warn")

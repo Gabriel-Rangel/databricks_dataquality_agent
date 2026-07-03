@@ -1,29 +1,33 @@
 # Databricks App Configuration
 # ============================
-# Runtime configuration for the Flask app
+# Runtime configuration for the Flask app.
 #
-# NOTE: For CI/CD deployments, this file is automatically regenerated with
-# job IDs and secrets. For local deployment, follow the manual setup below.
+# NOTE: For CI/CD deployments this file is regenerated automatically with job IDs
+# and secrets (see .github/workflows/common-cd-steps.yml). For a manual deploy,
+# fill in the empty values below. Do NOT commit real, environment-specific values.
 #
-# MANUAL SETUP (Local Deployment):
-# ================================
-# 1. Get your SQL Warehouse ID:
-#    databricks warehouses list --output json | jq '.[].id'
+# MANUAL SETUP:
+# =============
+# 1. Get a running SQL Warehouse ID:
+#      databricks warehouses list -o json | jq -r '.[].id'
 #
-# 2. Create a Lakebase (PostgreSQL) instance in your workspace:
-#    Databricks workspace -> Catalog -> Lakebase -> Create
+# 2. First deployment (creates the jobs, the app, and the Lakebase project):
+#      databricks bundle deploy -t dev --var sql_warehouse_id=<warehouse-id>
+#    Lakebase (Autoscaling Postgres) is provisioned by the bundle itself via
+#    resources/lakebase.yml -- you do NOT create an instance by hand.
 #
-# 3. First deployment (creates jobs):
-#    databricks bundle deploy -t dev --var sql_warehouse_id=<your-warehouse-id>
+# 3. Get the job IDs created by the bundle:
+#      databricks bundle summary -t dev --var sql_warehouse_id=<warehouse-id> -o json \
+#        | jq '.resources.jobs | to_entries[] | {(.key): .value.id}'
 #
-# 4. Get the job IDs created by the bundle:
-#    databricks bundle summary -t dev --var sql_warehouse_id=<your-warehouse-id> --output json | \
-#      jq '.resources.jobs | to_entries[] | {name: .key, id: .value.id}'
+# 4. Get the Lakebase endpoint host (read/write DNS):
+#      databricks postgres get-endpoint \
+#        projects/dqx-rules-<target>/branches/production/endpoints/primary -o json \
+#        | jq -r '.status.hosts.host'
 #
-# 5. Update the values below with your configuration
-#
-# 6. Redeploy with updated configuration:
-#    databricks bundle deploy -t dev --var sql_warehouse_id=<your-warehouse-id>
+# 5. Fill in the values below, then redeploy and start the app:
+#      databricks bundle deploy -t dev --var sql_warehouse_id=<warehouse-id>
+#      databricks bundle run dqx_app -t dev --var sql_warehouse_id=<warehouse-id>
 
 command:
   - gunicorn
@@ -36,22 +40,19 @@ command:
   - wsgi:app
 
 env:
-  # === REQUIRED: SQL Warehouse ID ===
-  # Get it: databricks warehouses list --output json | jq '.[].id'
+  # === REQUIRED: SQL Warehouse ID (see step 1) ===
   - name: SQL_WAREHOUSE_ID
     value: ""
 
-  # === REQUIRED: Job IDs (set after first deployment) ===
-  # These are created by DAB on first deployment. Get them with:
-  # databricks bundle summary -t dev --output json | jq '.resources.jobs'
+  # === REQUIRED: Job IDs (see step 3, created by the bundle) ===
   - name: DQ_GENERATION_JOB_ID
     value: ""
 
   - name: DQ_VALIDATION_JOB_ID
     value: ""
 
-  # === REQUIRED: Lakebase PostgreSQL Configuration ===
-  # Create a Lakebase instance in your workspace first
+  # === REQUIRED: Lakebase (Autoscaling Postgres) host (see step 4) ===
+  # App connects with USER (OBO) identity: x-forwarded-email + x-forwarded-access-token.
   - name: LAKEBASE_HOST
     value: ""
 
