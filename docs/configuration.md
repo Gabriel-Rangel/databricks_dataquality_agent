@@ -44,9 +44,10 @@ env:
   - name: SQL_WAREHOUSE_ID
     value: "<sql-warehouse-id>"
 
-  # === Optional: Lakebase ===
+  # === Required for save/history: Lakebase (Autoscaling Postgres) ===
+  # Host is the bundle-provisioned endpoint's read/write DNS (see tip below).
   - name: LAKEBASE_HOST
-    value: "<lakebase-host>.database.us-east-1.cloud.databricks.com"
+    value: "<endpoint-id>.database.<region>.azuredatabricks.net"
 
   - name: LAKEBASE_DATABASE
     value: "databricks_postgres"
@@ -76,16 +77,28 @@ env:
 !!! tip "Getting Job IDs"
     After deploying the bundle, get job IDs with:
     ```bash
-    databricks jobs list --output json | grep -A2 "DQ Rule"
+    databricks bundle summary -t dev --var sql_warehouse_id=<id> -o json \
+      | jq '.resources.jobs | to_entries[] | {(.key): .value.id}'
     ```
 
-#### Lakebase Variables (Optional)
+#### Lakebase Variables
+
+The Lakebase Autoscaling database is provisioned by the bundle (`resources/lakebase.yml`).
+Set `LAKEBASE_HOST` to enable rule persistence/history; if empty, generation and validation
+still work but saving is disabled.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `LAKEBASE_HOST` | Lakebase PostgreSQL hostname | - |
+| `LAKEBASE_HOST` | Endpoint read/write DNS (from `postgres get-endpoint`) | - |
 | `LAKEBASE_DATABASE` | Database name | `databricks_postgres` |
 | `LAKEBASE_PORT` | PostgreSQL port | `5432` |
+
+!!! tip "Getting the Lakebase host"
+    ```bash
+    databricks postgres get-endpoint \
+      projects/dqx-rules-<target>/branches/production/endpoints/primary -o json \
+      | jq -r '.status.hosts.host'
+    ```
 
 !!! info "Lakebase Authentication"
     Lakebase uses OAuth authentication. The user's forwarded token is used as the password. See [Authentication](authentication.md#lakebase-authentication-oauth).

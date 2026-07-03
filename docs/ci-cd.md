@@ -39,9 +39,15 @@ Configure these secrets in your GitHub repository for each environment:
 |--------|-------------|----------|---------|
 | `DATABRICKS_HOST` | Databricks workspace URL (e.g., `https://dbc-xxx.cloud.databricks.com`) | Yes | - |
 | `DATABRICKS_CLIENT_ID` | Service Principal Application ID | Yes | - |
-| `LAKEBASE_HOST` | Lakebase PostgreSQL host for DQ rule storage | No | - |
+| `LAKEBASE_HOST` | Lakebase endpoint read/write DNS for DQ rule storage | No | - |
 | `LAKEBASE_DATABASE` | Lakebase database name | No | `databricks_postgres` |
 | `MODEL_SERVING_ENDPOINT` | Model serving endpoint for AI analysis | No | `databricks-claude-sonnet-4-5` |
+
+!!! note "Lakebase host is known only after the first deploy"
+    The Lakebase Autoscaling database is provisioned by the bundle itself (`resources/lakebase.yml`),
+    so its endpoint host does not exist until the first `bundle deploy` runs. After the first
+    deploy, read it with `databricks postgres get-endpoint projects/dqx-rules-<env>/branches/production/endpoints/primary`
+    and set the `LAKEBASE_HOST` secret so subsequent runs configure the app for rule persistence.
 
 ## Prerequisites: GitHub OIDC Federation
 

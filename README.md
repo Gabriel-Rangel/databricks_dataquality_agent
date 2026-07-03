@@ -29,19 +29,22 @@ A Databricks App for generating, validating, and managing data quality rules usi
 
 Before deploying, you need to set up the following:
 
-1. **Databricks CLI** - Install and configure the CLI:
+1. **Databricks CLI** - Install and configure the CLI (**v1.6.0+** is required for the
+   `databricks postgres` / Lakebase Autoscaling commands used by the bundle):
    - [Installation Guide](https://learn.microsoft.com/en-us/azure/databricks/dev-tools/cli/install)
-   - Authenticate: `databricks auth login --host https://your-workspace.cloud.databricks.com`
+   - Authenticate: `databricks auth login -p <profile>` (or `--host https://your-workspace.cloud.databricks.com`)
 
-2. **SQL Warehouse** - Get your warehouse ID:
+2. **SQL Warehouse** - Get a running warehouse ID:
    ```bash
-   databricks warehouses list --output json | jq '.[].id'
+   databricks warehouses list --output json | jq -r '.[].id'
    ```
 
-3. **Lakebase (PostgreSQL)** - Create a Lakebase instance in your workspace:
-   - Go to Databricks workspace → Catalog → Lakebase
-   - Create a new PostgreSQL instance
-   - Note the host URL (e.g., `instance-xxxxx.database.azuredatabricks.net`)
+3. **Lakebase (Autoscaling Postgres)** - No manual setup. The bundle provisions it for you
+   (`resources/lakebase.yml` → a `postgres_projects` resource that auto-creates the project,
+   the `production` branch, a read/write endpoint, and the `databricks_postgres` database).
+   You retrieve its host *after* the first deploy (see step 4 below).
+   - Lakebase Autoscaling must be available in your workspace region
+     (Azure Beta regions: `eastus2`, `westeurope`, `westus`).
 
 ### Option 1: CI/CD Deployment (Recommended)
 
@@ -67,29 +70,45 @@ For local deployment, you must manually configure job IDs after the first deploy
 # 1. Clone and configure
 git clone https://github.com/dediggibyte/databricks_dqx_agent.git
 cd databricks_dqx_agent
-export DATABRICKS_HOST="https://your-workspace.cloud.databricks.com"
+export DATABRICKS_HOST="https://your-workspace.cloud.databricks.com"   # or use -p <profile>
 
-# 2. First deployment (creates jobs)
+# 2. First deployment (creates the jobs, the app, and the Lakebase project)
 databricks bundle validate -t dev --var sql_warehouse_id=<your-warehouse-id>
-databricks bundle deploy -t dev --var sql_warehouse_id=<your-warehouse-id>
+databricks bundle deploy   -t dev --var sql_warehouse_id=<your-warehouse-id>
+#    If this fails with "failed to read app ... does not exist or is deleted",
+#    create the app once and re-run the deploy:
+#      databricks apps create dqx-rule-generator-dev
+#      databricks bundle deploy -t dev --var sql_warehouse_id=<your-warehouse-id>
 
 # 3. Get the job IDs created by the bundle
-databricks bundle summary -t dev --var sql_warehouse_id=<your-warehouse-id> --output json | jq '.resources.jobs | to_entries[] | {name: .key, id: .value.id}'
+databricks bundle summary -t dev --var sql_warehouse_id=<your-warehouse-id> -o json \
+  | jq '.resources.jobs | to_entries[] | {(.key): .value.id}'
 
-# 4. Update src/app.yaml with:
-#    - SQL_WAREHOUSE_ID: Your SQL Warehouse ID
-#    - DQ_GENERATION_JOB_ID: Job ID from step 3
-#    - DQ_VALIDATION_JOB_ID: Job ID from step 3
-#    - LAKEBASE_HOST: Your Lakebase PostgreSQL host
-#    - LAKEBASE_DATABASE: Your Lakebase database name
+# 4. Get the Lakebase endpoint host (read/write DNS)
+databricks postgres get-endpoint \
+  projects/dqx-rules-dev/branches/production/endpoints/primary -o json \
+  | jq -r '.status.hosts.host'
 
-# 5. Redeploy with updated configuration
+# 5. Update src/app.yaml with:
+#    - SQL_WAREHOUSE_ID:      your SQL Warehouse ID (step 1 prereq)
+#    - DQ_GENERATION_JOB_ID:  from step 3
+#    - DQ_VALIDATION_JOB_ID:  from step 3
+#    - LAKEBASE_HOST:         from step 4
+
+# 6. Redeploy with the updated configuration, then start the app
 databricks bundle deploy -t dev --var sql_warehouse_id=<your-warehouse-id>
+databricks bundle run dqx_app -t dev --var sql_warehouse_id=<your-warehouse-id>   # prints the app URL
 ```
 
 Access: `https://your-workspace.cloud.databricks.com/apps/dqx-rule-generator-dev`
 
-> **Note:** Unlike CI/CD deployment, local deployment requires manual configuration of `src/app.yaml` with job IDs after the first deployment.
+> **Note:** Unlike CI/CD deployment, local deployment requires manual configuration of `src/app.yaml`
+> with the job IDs and Lakebase host after the first deployment.
+>
+> **macOS keyring tip:** if a long `bundle deploy` fails with `cache update: exit status 45`
+> (the CLI can't write the refreshed token to the keychain), re-login and run commands with
+> file-based token storage: `DATABRICKS_AUTH_STORAGE=plaintext databricks auth login -p <profile>`,
+> then prefix subsequent commands with `DATABRICKS_AUTH_STORAGE=plaintext`.
 
 ---
 

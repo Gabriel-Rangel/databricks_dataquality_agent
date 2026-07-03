@@ -1,0 +1,24 @@
+# Lakebase Autoscaling (Postgres) Project Definition
+# ===================================================
+# Stores versioned DQ rules (see dq_rules_events table in CLAUDE.md).
+#
+# Provisioning a `postgres_projects` resource auto-creates:
+#   - a `production` branch
+#   - a default read/write compute endpoint (autoscaling, scale-to-zero)
+#   - the `databricks_postgres` database
+#
+# The app connects with USER (OBO) identity: user email + x-forwarded-access-token
+# as the Postgres password. After first deploy, set LAKEBASE_HOST in src/app.yaml
+# to the endpoint host:
+#   databricks postgres get-endpoint \
+#     projects/dqx-rules-<target>/branches/production/endpoints/<endpoint-id>
+#
+# NOTE: Project permissions (CAN_USE/CAN_MANAGE) cannot be declared in a bundle;
+# grant them via the API/CLI post-deploy if other users need access.
+
+resources:
+  postgres_projects:
+    dqx_lakebase:
+      project_id: dqx-rules-${bundle.target}
+      display_name: "DQX Rules Store (${bundle.target})"
+      pg_version: 17
